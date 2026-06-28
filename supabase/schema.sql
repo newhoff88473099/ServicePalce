@@ -85,6 +85,104 @@ begin
 end;
 $$;
 
+create or replace function public.reject_professional_rating_client_update()
+returns trigger
+language plpgsql
+as $$
+begin
+  if auth.role() = 'service_role' then
+    return new;
+  end if;
+
+  if new.rating is distinct from old.rating
+    or new.review_count is distinct from old.review_count then
+    raise exception 'rating and review_count cannot be updated from the client';
+  end if;
+
+  return new;
+end;
+$$;
+
+create or replace function public.validate_order_client_insert()
+returns trigger
+language plpgsql
+as $$
+begin
+  if auth.role() = 'service_role' then
+    return new;
+  end if;
+
+  if new.client_id = (select auth.uid())
+    and (new.status is distinct from 'pending' or new.cancelled_at is not null) then
+    raise exception 'client-created orders must start pending without cancelled_at';
+  end if;
+
+  return new;
+end;
+$$;
+
+create or replace function public.validate_order_safe_update()
+returns trigger
+language plpgsql
+as $$
+declare
+  acting_professional_id uuid;
+  is_client boolean;
+  is_professional boolean;
+begin
+  if auth.role() = 'service_role' then
+    return new;
+  end if;
+
+  select id
+  into acting_professional_id
+  from public.professional_profiles
+  where user_id = (select auth.uid())
+  limit 1;
+
+  is_client := old.client_id = (select auth.uid());
+  is_professional := old.professional_id = acting_professional_id;
+
+  if new.client_id is distinct from old.client_id
+    or new.professional_id is distinct from old.professional_id
+    or new.service_id is distinct from old.service_id
+    or new.title is distinct from old.title
+    or new.description is distinct from old.description
+    or new.address is distinct from old.address
+    or new.scheduled_at is distinct from old.scheduled_at
+    or new.price is distinct from old.price then
+    raise exception 'order identity and request details cannot be changed from the client';
+  end if;
+
+  if is_client then
+    if old.status in ('pending', 'accepted')
+      and new.status = 'cancelled'
+      and new.cancelled_at is not null then
+      return new;
+    end if;
+
+    raise exception 'clients may only cancel their own pending or accepted orders';
+  end if;
+
+  if is_professional then
+    if new.cancelled_at is distinct from old.cancelled_at then
+      raise exception 'professionals cannot change cancelled_at';
+    end if;
+
+    if (old.status = 'pending' and new.status = 'accepted')
+      or (old.status = 'accepted' and new.status = 'in_progress')
+      or (old.status = 'in_progress' and new.status = 'completed')
+      or (new.status = old.status) then
+      return new;
+    end if;
+
+    raise exception 'unsafe professional order status transition';
+  end if;
+
+  raise exception 'only order participants can update order status';
+end;
+$$;
+
 drop trigger if exists profiles_set_updated_at on public.profiles;
 create trigger profiles_set_updated_at before update on public.profiles
 for each row execute function public.set_updated_at();
@@ -93,9 +191,21 @@ drop trigger if exists professional_profiles_set_updated_at on public.profession
 create trigger professional_profiles_set_updated_at before update on public.professional_profiles
 for each row execute function public.set_updated_at();
 
+drop trigger if exists professional_profiles_reject_rating_client_update on public.professional_profiles;
+create trigger professional_profiles_reject_rating_client_update before update on public.professional_profiles
+for each row execute function public.reject_professional_rating_client_update();
+
 drop trigger if exists orders_set_updated_at on public.orders;
 create trigger orders_set_updated_at before update on public.orders
 for each row execute function public.set_updated_at();
+
+drop trigger if exists orders_validate_client_insert on public.orders;
+create trigger orders_validate_client_insert before insert on public.orders
+for each row execute function public.validate_order_client_insert();
+
+drop trigger if exists orders_validate_safe_update on public.orders;
+create trigger orders_validate_safe_update before update on public.orders
+for each row execute function public.validate_order_safe_update();
 
 alter table public.profiles enable row level security;
 alter table public.services enable row level security;
@@ -104,36 +214,50 @@ alter table public.orders enable row level security;
 alter table public.reviews enable row level security;
 alter table public.wallet_transactions enable row level security;
 
+drop policy if exists "profiles_select_own" on public.profiles;
 create policy "profiles_select_own" on public.profiles
 for select to authenticated
 using ((select auth.uid()) = id);
 
+drop policy if exists "profiles_select_authenticated" on public.profiles;
+create policy "profiles_select_authenticated" on public.profiles
+for select to authenticated
+-- Phase one join support: app queries should request only minimal profile fields.
+using (true);
+
+drop policy if exists "profiles_insert_own" on public.profiles;
 create policy "profiles_insert_own" on public.profiles
 for insert to authenticated
 with check ((select auth.uid()) = id);
 
+drop policy if exists "profiles_update_own" on public.profiles;
 create policy "profiles_update_own" on public.profiles
 for update to authenticated
 using ((select auth.uid()) = id)
 with check ((select auth.uid()) = id);
 
+drop policy if exists "services_select_active" on public.services;
 create policy "services_select_active" on public.services
 for select to authenticated
 using (active = true);
 
+drop policy if exists "professional_profiles_select_available" on public.professional_profiles;
 create policy "professional_profiles_select_available" on public.professional_profiles
 for select to authenticated
 using (available = true or user_id = (select auth.uid()));
 
+drop policy if exists "professional_profiles_insert_own" on public.professional_profiles;
 create policy "professional_profiles_insert_own" on public.professional_profiles
 for insert to authenticated
 with check (user_id = (select auth.uid()));
 
+drop policy if exists "professional_profiles_update_own" on public.professional_profiles;
 create policy "professional_profiles_update_own" on public.professional_profiles
 for update to authenticated
 using (user_id = (select auth.uid()))
 with check (user_id = (select auth.uid()));
 
+drop policy if exists "orders_select_participants" on public.orders;
 create policy "orders_select_participants" on public.orders
 for select to authenticated
 using (
@@ -143,15 +267,22 @@ using (
   )
 );
 
+drop policy if exists "orders_insert_client_own" on public.orders;
 create policy "orders_insert_client_own" on public.orders
 for insert to authenticated
-with check (client_id = (select auth.uid()));
+with check (
+  client_id = (select auth.uid())
+  and status = 'pending'
+  and cancelled_at is null
+);
 
+drop policy if exists "orders_update_client_cancel" on public.orders;
 create policy "orders_update_client_cancel" on public.orders
 for update to authenticated
 using (client_id = (select auth.uid()) and status in ('pending', 'accepted'))
-with check (client_id = (select auth.uid()) and status in ('cancelled', 'pending', 'accepted'));
+with check (client_id = (select auth.uid()) and status = 'cancelled' and cancelled_at is not null);
 
+drop policy if exists "orders_update_professional_status" on public.orders;
 create policy "orders_update_professional_status" on public.orders
 for update to authenticated
 using (
@@ -165,10 +296,12 @@ with check (
   )
 );
 
+drop policy if exists "reviews_select_authenticated" on public.reviews;
 create policy "reviews_select_authenticated" on public.reviews
 for select to authenticated
 using (true);
 
+drop policy if exists "reviews_insert_client_completed_order" on public.reviews;
 create policy "reviews_insert_client_completed_order" on public.reviews
 for insert to authenticated
 with check (
@@ -177,10 +310,12 @@ with check (
     select 1 from public.orders
     where id = order_id
       and client_id = (select auth.uid())
+      and professional_id = reviews.professional_id
       and status = 'completed'
   )
 );
 
+drop policy if exists "wallet_select_professional_own" on public.wallet_transactions;
 create policy "wallet_select_professional_own" on public.wallet_transactions
 for select to authenticated
 using (
