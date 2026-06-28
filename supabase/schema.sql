@@ -75,6 +75,14 @@ create table if not exists public.wallet_transactions (
   created_at timestamptz not null default now()
 );
 
+create or replace view public.profile_public as
+select id, full_name, avatar_url
+from public.profiles;
+
+revoke all on public.profile_public from public;
+revoke all on public.profile_public from anon;
+grant select on public.profile_public to authenticated;
+
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
@@ -85,12 +93,21 @@ begin
 end;
 $$;
 
-create or replace function public.reject_professional_rating_client_update()
+create or replace function public.reject_professional_rating_client_write()
 returns trigger
 language plpgsql
 as $$
 begin
   if auth.role() = 'service_role' then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    if coalesce(new.rating, 0) <> 0
+      or coalesce(new.review_count, 0) <> 0 then
+      raise exception 'rating and review_count must start at zero';
+    end if;
+
     return new;
   end if;
 
@@ -112,9 +129,18 @@ begin
     return new;
   end if;
 
-  if new.client_id = (select auth.uid())
-    and (new.status is distinct from 'pending' or new.cancelled_at is not null) then
-    raise exception 'client-created orders must start pending without cancelled_at';
+  if new.client_id = (select auth.uid()) then
+    if new.status is distinct from 'pending' or new.cancelled_at is not null then
+      raise exception 'client-created orders must start pending without cancelled_at';
+    end if;
+
+    if new.price < 0 then
+      raise exception 'order price cannot be negative';
+    end if;
+
+    new.id := gen_random_uuid();
+    new.created_at := now();
+    new.updated_at := now();
   end if;
 
   return new;
@@ -143,14 +169,16 @@ begin
   is_client := old.client_id = (select auth.uid());
   is_professional := old.professional_id = acting_professional_id;
 
-  if new.client_id is distinct from old.client_id
+  if new.id is distinct from old.id
+    or new.client_id is distinct from old.client_id
     or new.professional_id is distinct from old.professional_id
     or new.service_id is distinct from old.service_id
     or new.title is distinct from old.title
     or new.description is distinct from old.description
     or new.address is distinct from old.address
     or new.scheduled_at is distinct from old.scheduled_at
-    or new.price is distinct from old.price then
+    or new.price is distinct from old.price
+    or new.created_at is distinct from old.created_at then
     raise exception 'order identity and request details cannot be changed from the client';
   end if;
 
@@ -192,8 +220,9 @@ create trigger professional_profiles_set_updated_at before update on public.prof
 for each row execute function public.set_updated_at();
 
 drop trigger if exists professional_profiles_reject_rating_client_update on public.professional_profiles;
-create trigger professional_profiles_reject_rating_client_update before update on public.professional_profiles
-for each row execute function public.reject_professional_rating_client_update();
+drop trigger if exists professional_profiles_reject_rating_client_write on public.professional_profiles;
+create trigger professional_profiles_reject_rating_client_write before insert or update on public.professional_profiles
+for each row execute function public.reject_professional_rating_client_write();
 
 drop trigger if exists orders_set_updated_at on public.orders;
 create trigger orders_set_updated_at before update on public.orders
@@ -214,16 +243,17 @@ alter table public.orders enable row level security;
 alter table public.reviews enable row level security;
 alter table public.wallet_transactions enable row level security;
 
+revoke insert, update on public.orders from authenticated;
+grant insert (client_id, professional_id, service_id, title, description, address, scheduled_at, price) on public.orders to authenticated;
+grant update (status, cancelled_at, updated_at) on public.orders to authenticated;
+
 drop policy if exists "profiles_select_own" on public.profiles;
 create policy "profiles_select_own" on public.profiles
 for select to authenticated
 using ((select auth.uid()) = id);
 
 drop policy if exists "profiles_select_authenticated" on public.profiles;
-create policy "profiles_select_authenticated" on public.profiles
-for select to authenticated
--- Phase one join support: app queries should request only minimal profile fields.
-using (true);
+-- Use public.profile_public for minimal profile joins: id, full_name, avatar_url.
 
 drop policy if exists "profiles_insert_own" on public.profiles;
 create policy "profiles_insert_own" on public.profiles
