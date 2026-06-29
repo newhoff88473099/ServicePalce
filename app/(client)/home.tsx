@@ -57,7 +57,11 @@ export default function ClientHome() {
       )}
       {professionals.data?.map((professional, index) => (
         <Animated.View key={professional.id} entering={FadeInUp.delay(index * 80)}>
-          <ServiceCard professional={professional} />
+          <Link href={`/(client)/professional/${professional.id}`} asChild>
+            <Pressable>
+              <ServiceCard professional={professional} />
+            </Pressable>
+          </Link>
         </Animated.View>
       ))}
     </ScrollView>

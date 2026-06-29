@@ -20,6 +20,7 @@ export default function ClientLayout() {
       <Tabs.Screen name="orders" options={{ title: strings.orders, tabBarIcon: tabIcon('ClipboardList') }} />
       <Tabs.Screen name="map" options={{ title: 'Mapa', tabBarIcon: tabIcon('Map') }} />
       <Tabs.Screen name="profile" options={{ title: strings.profile, tabBarIcon: tabIcon('CircleUserRound') }} />
+      <Tabs.Screen name="professional/[id]" options={{ href: null, title: 'Profissional' }} />
       <Tabs.Screen name="service/[id]" options={{ href: null, title: 'Agendamento' }} />
       <Tabs.Screen name="order/[id]" options={{ href: null, title: 'Detalhes do pedido' }} />
     </Tabs>
