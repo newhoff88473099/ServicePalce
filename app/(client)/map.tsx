@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import * as Location from 'expo-location';
 import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import MapView, { Marker } from 'react-native-maps';
 import { Button } from '@/components/button';
 import { api } from '@/services/api';
@@ -31,13 +31,21 @@ export default function ClientMap() {
     enabled: !!location,
   });
 
-  const region = location
+  if (!location && !permissionError) {
+    return (
+      <View style={[styles.screen, styles.centered]}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+
+  const initialRegion = location
     ? { latitude: location.latitude, longitude: location.longitude, latitudeDelta: 0.04, longitudeDelta: 0.04 }
     : { latitude: -23.5505, longitude: -46.6333, latitudeDelta: 0.04, longitudeDelta: 0.04 };
 
   return (
     <View style={styles.screen}>
-      <MapView style={StyleSheet.absoluteFill} initialRegion={region}>
+      <MapView style={StyleSheet.absoluteFill} initialRegion={initialRegion}>
         {professionals.data?.map((professional) => (
           <Marker
             key={professional.id}
@@ -59,6 +67,7 @@ export default function ClientMap() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
+  centered: { alignItems: 'center', justifyContent: 'center' },
   panel: { position: 'absolute', left: spacing.md, right: spacing.md, bottom: spacing.xl, backgroundColor: colors.card, borderRadius: 20, padding: spacing.md, gap: spacing.sm },
   title: { color: colors.textPrimary, fontSize: 18, fontWeight: '900' },
   error: { color: colors.danger, fontSize: 13, fontWeight: '700' },

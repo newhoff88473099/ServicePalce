@@ -1,7 +1,8 @@
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import type { ColorValue } from 'react-native';
 import { AppIcon, type IconName } from '@/components/icon';
 import { strings } from '@/i18n/pt-BR';
+import { useAuthStore } from '@/store/auth-store';
 import { colors } from '@/theme';
 
 function tabIcon(name: IconName) {
@@ -9,6 +10,10 @@ function tabIcon(name: IconName) {
 }
 
 export default function ClientLayout() {
+  const session = useAuthStore((state) => state.session);
+
+  if (!session) return <Redirect href="/(onboarding)/slides" />;
+
   return (
     <Tabs screenOptions={{ tabBarActiveTintColor: colors.primary, tabBarInactiveTintColor: colors.textMuted, headerStyle: { backgroundColor: colors.primary }, headerTintColor: colors.card, headerTitleStyle: { fontWeight: '900' } }}>
       <Tabs.Screen name="home" options={{ title: 'Início', tabBarIcon: tabIcon('Home') }} />
